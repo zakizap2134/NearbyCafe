@@ -85,12 +85,33 @@ function Format-NearbyStatusAddress($Config){
  }
  try{
   $pidFile=Join-Path $Config.Root 'storage\launcher\sync_bridge.pid'
+  $statusFile=Join-Path $Config.Root 'storage\launcher\sync_status.json'
   $syncLabel='Cloud auto-sync: Stopped'
+  $syncRunning=$false
   if(Test-Path -LiteralPath $pidFile){
    $rawPid=Get-Content -Path $pidFile -Raw -ErrorAction SilentlyContinue
    $pidVal=if($rawPid -and $rawPid.Trim() -match '^\d+$'){[int]$rawPid.Trim()}else{0}
    $p=if($pidVal -gt 0){Get-Process -Id $pidVal -ErrorAction SilentlyContinue}else{$null}
-   if($p -and $p.ProcessName -match '^node'){$syncLabel="Cloud auto-sync: Running (PID $pidVal)"}
+   if($p -and $p.ProcessName -match '^node'){
+    $syncRunning=$true
+    $syncLabel="Cloud auto-sync: Starting (PID $pidVal)"
+   }
+  }
+  if($syncRunning -and (Test-Path -LiteralPath $statusFile)){
+   $stRaw=Get-Content -Path $statusFile -Raw -ErrorAction SilentlyContinue
+   if($stRaw){
+    $st=$stRaw|ConvertFrom-Json
+    $pending=if($null -ne $st.pending){[int]$st.pending}else{0}
+    $stateStr=if($st.state){([string]$st.state).ToUpperInvariant()}else{''}
+    $syncLabel=switch($stateStr){
+     'ONLINE'{if($pending -gt 0){"Cloud auto-sync: Online ($pending queued)"}else{'Cloud auto-sync: Online · Synced'}}
+     'OFFLINE'{"Cloud auto-sync: Offline (no internet) · $pending queued for Cloud"}
+     'AUTH_ERROR'{'Cloud auto-sync: Login mismatch (update in Management -> Backup & restore)'}
+     'RATE_LIMITED'{"Cloud auto-sync: Paused (Cloud sign-in cooldown) · $pending queued"}
+     'NOT_CONFIGURED'{'Cloud auto-sync: Not linked (set up in Management -> Backup & restore)'}
+     default{"Cloud auto-sync: Running ($pending queued)"}
+    }
+   }
   }
   $address+="`r`n"+$syncLabel
  }catch{}

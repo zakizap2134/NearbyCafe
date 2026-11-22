@@ -73,6 +73,11 @@ if ($damaged) {
     echo "PASS CHECK TABLE on " . count(VV_TABLES) . " application tables.\n";
 }
 
+$hasSyncInbox = (bool) $db->query("SHOW TABLES LIKE 'sync_inbox'")->fetchColumn();
+$salesWithoutDeductionSql = $hasSyncInbox
+    ? "SELECT COUNT(*) FROM sales s WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.sale_id=s.id AND m.type='SALE') AND NOT EXISTS (SELECT 1 FROM sync_inbox i WHERE i.entity_type='SALE_HISTORY' AND i.status='APPLIED' AND i.transaction_key IN (s.transaction_key, CONCAT('hist-', s.transaction_key), CONCAT('hist-void-', s.transaction_key), LEFT(CONCAT('hist-', s.transaction_key), 36), LEFT(CONCAT('hist-void-', s.transaction_key), 36)))"
+    : "SELECT COUNT(*) FROM sales s WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.sale_id=s.id AND m.type='SALE')";
+
 // 3. Business invariants from one consistent snapshot.
 $db->exec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
 $db->exec("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT");
@@ -81,8 +86,7 @@ try {
     $extra = [
         "duplicate sale transaction keys" =>
             "SELECT COUNT(*) FROM (SELECT transaction_key FROM sales GROUP BY transaction_key HAVING COUNT(*)>1) d",
-        "sales without stock deductions" =>
-            "SELECT COUNT(*) FROM sales s WHERE NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.sale_id=s.id AND m.type='SALE')",
+        "sales without stock deductions" => $salesWithoutDeductionSql,
     ];
     foreach ($extra as $name => $sql) {
         if ((int) $db->query($sql)->fetchColumn() > 0) {

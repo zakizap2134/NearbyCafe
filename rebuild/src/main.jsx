@@ -236,7 +236,7 @@ function Login({ onSuccess, sessionNotice }) {
     const timer = setTimeout(() => {
       if (live)
         setSetupError(
-          new Error("Setup check timed out. Check the host and retry."),
+          new Error("Connection timed out. Please retry."),
         );
       controller.abort();
     }, 12000);
@@ -308,7 +308,7 @@ function Login({ onSuccess, sessionNotice }) {
           </p>
         </div>
         <div className="story-footer">
-          <span className="status-dot" /> Local network · Powered by VenueVue
+          <span className="status-dot" /> Store POS Terminal
         </div>
       </aside>
       <main className="login-main">
@@ -481,7 +481,7 @@ function Shell({ user, signOut, children }) {
       <header className="workspace-header">
         <Brand compact header />
         <div className="header-workspace">
-          <div className="header-identity"><strong>Nearby Café</strong><span>VenueVue · Café POS</span></div>
+          <div className="header-identity"><strong>Nearby Café</strong><span>Point of Sale</span></div>
           <nav aria-label="Workspace navigation">
             <NavLink to="/register">Register</NavLink>
             {user.role === "OWNER" && <NavLink to="/management">Management</NavLink>}
@@ -503,7 +503,7 @@ function Shell({ user, signOut, children }) {
         )}
         <main className={`workspace${isManagement ? " workspace-management" : ""}`}>{children}</main>
         <footer className="app-footer">
-          Nearby Café · Powered by VenueVue <span>Café POS</span>
+          Nearby Café <span>Point of Sale</span>
         </footer>
       </div>
     </div>

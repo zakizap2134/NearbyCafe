@@ -507,7 +507,7 @@ function sync_apply_sale(PDO $db, array $payload, string $txKey, string $request
                 [decimal($take, 3), $c["id"]],
             );
             $touchedBatches[(int) $c["batch_id"]] = true;
-            record_movement($db, $iid, (int) $c["batch_id"], (int) $c["id"], $saleId, $cashierId, "SALE", -$take, "Sale #" . $saleId, $at);
+            record_movement($db, $iid, (int) $c["batch_id"], (int) $c["id"], $saleId, $cashierId, "SALE", -$take, "Sale #" . sale_order_code($saleKey, $saleId), $at);
         }
         $curStock = fixed($plan["ingredient"]["current_stock"], 3, "Stock", true);
         $stockDeduct = min($curStock, $plan["taken"]);
@@ -664,15 +664,17 @@ function sync_apply_sale_void(PDO $db, array $payload, string $requestId): strin
                     query($db, "UPDATE ingredients SET current_stock = current_stock + ? WHERE id = ?", [decimal($restoreQty, 3), $m["ingredient_id"]]);
                     $batches[(int) $c["batch_id"]] = true;
                 }
-                record_movement($db, (int) $m["ingredient_id"], (int) $m["batch_id"], (int) $m["container_id"], $saleId, $ownerId, "ADJUSTMENT", $restoreQty, substr("Void sale #" . $saleId . " (stock restored): " . $reason, 0, 255), $at);
+                $orderCode = sale_order_code($saleKey, $saleId);
+                record_movement($db, (int) $m["ingredient_id"], (int) $m["batch_id"], (int) $m["container_id"], $saleId, $ownerId, "ADJUSTMENT", $restoreQty, substr("Void sale #" . $orderCode . " (stock restored): " . $reason, 0, 255), $at);
             }
         }
         foreach (array_keys($batches) as $bid) {
             update_batch_totals($db, (int) $bid);
         }
     } else {
+        $orderCode = sale_order_code($saleKey, $saleId);
         foreach ($movements as $m) {
-            record_movement($db, (int) $m["ingredient_id"], (int) $m["batch_id"], (int) $m["container_id"], $saleId, $ownerId, "ADJUSTMENT", 0, substr("Void sale #" . $saleId . " (stock wasted): " . $reason, 0, 255), $at);
+            record_movement($db, (int) $m["ingredient_id"], (int) $m["batch_id"], (int) $m["container_id"], $saleId, $ownerId, "ADJUSTMENT", 0, substr("Void sale #" . $orderCode . " (stock wasted): " . $reason, 0, 255), $at);
         }
     }
     query(
@@ -745,7 +747,7 @@ function sync_apply_catalogue_product(PDO $db, array $payload, string $requestId
             $imgFilename = null;
         } elseif ($imageBase64 !== null && $imageBase64 !== "") {
             $imgFilename = sync_store_product_image_bytes($prodId, $preferredFilename, $imageBase64, is_string($imgFilename) ? $imgFilename : null);
-        } elseif (($imgFilename === null || $imgFilename === "") && $validPreferred !== null && !empty($payload["image_exists"])) {
+        } elseif (($imgFilename === null || $imgFilename === "" || !empty($payload["force_image_filename"])) && $validPreferred !== null && !empty($payload["image_exists"])) {
             $imgFilename = $validPreferred;
         }
         query(
@@ -1028,7 +1030,8 @@ function sync_apply_stock_batch_snapshot(PDO $db, array $payload, string $reques
     if (!preg_match('/^[0-9a-f-]{36}$/i', $key)) {
         throw new RuntimeException("Invalid delivery_key for synced stock snapshot.");
     }
-    if (query($db, "SELECT id FROM stock_batches WHERE delivery_key=? FOR UPDATE", [$key])->fetch()) {
+    $existingBatch = query($db, "SELECT * FROM stock_batches WHERE delivery_key=? FOR UPDATE", [$key])->fetch();
+    if ($existingBatch && empty($payload["allow_update"])) {
         return "SKIPPED_DUPLICATE";
     }
     $ing = sync_resolve_ingredient($db, null, $payload["ingredient_name"] ?? null);
@@ -1085,6 +1088,75 @@ function sync_apply_stock_batch_snapshot(PDO $db, array $payload, string $reques
     }
     if (!$cleanContainers || $totalReceived <= 0) {
         throw new RuntimeException("Synced stock batch snapshot has no valid containers.");
+    }
+
+    if ($existingBatch) {
+        $batchId = (int) $existingBatch["id"];
+        if ((int) $existingBatch["ingredient_id"] !== $ingId) {
+            return "SKIPPED_DUPLICATE";
+        }
+        $existingContainers = query(
+            $db,
+            "SELECT * FROM stock_containers WHERE batch_id=? ORDER BY id ASC FOR UPDATE",
+            [$batchId],
+        )->fetchAll();
+        if (count($existingContainers) !== count($cleanContainers)) {
+            return "SKIPPED_DUPLICATE";
+        }
+        foreach ($existingContainers as $idx => $ec) {
+            if (fixed($ec["received_qty"], 3, "Container received quantity") !== $cleanContainers[$idx]["received_qty"]) {
+                return "SKIPPED_DUPLICATE";
+            }
+        }
+        $changed = false;
+        $totalDelta = 0;
+        $now = database_time($db);
+        foreach ($existingContainers as $idx => $ec) {
+            $cc = $cleanContainers[$idx];
+            $oldRem = fixed($ec["remaining_qty"], 3, "Container remaining quantity", true);
+            $newRem = $cc["remaining_qty"];
+            $oldOpened = is_string($ec["opened_at"] ?? null) && trim($ec["opened_at"]) !== "" ? trim($ec["opened_at"]) : null;
+            $oldUseBy = is_string($ec["use_by"] ?? null) && trim($ec["use_by"]) !== "" ? trim($ec["use_by"]) : null;
+            if ($oldRem !== $newRem || $oldOpened !== $cc["opened_at"] || $oldUseBy !== $cc["use_by"]) {
+                $changed = true;
+                query(
+                    $db,
+                    "UPDATE stock_containers SET remaining_qty=?, opened_at=?, use_by=? WHERE id=?",
+                    [decimal($newRem, 3), $cc["opened_at"], $cc["use_by"], (int) $ec["id"]],
+                );
+                $delta = $newRem - $oldRem;
+                if ($delta !== 0) {
+                    record_movement($db, $ingId, $batchId, (int) $ec["id"], null, $userId, "ADJUSTMENT", $delta, "Synced batch balance", $now);
+                    $totalDelta += $delta;
+                }
+            }
+        }
+        $metaChanged =
+            $expDate !== ($existingBatch["expiration_date"] ?? null) ||
+            $supplier !== ($existingBatch["supplier"] ?? null) ||
+            $lotRef !== ($existingBatch["lot_reference"] ?? null) ||
+            $quarantined !== (int) $existingBatch["quarantined"];
+        if ($metaChanged) {
+            $changed = true;
+            query(
+                $db,
+                "UPDATE stock_batches SET expiration_date=?, supplier=?, lot_reference=?, quarantined=? WHERE id=?",
+                [$expDate, $supplier, $lotRef, $quarantined, $batchId],
+            );
+        }
+        if (!$changed) {
+            return "SKIPPED_DUPLICATE";
+        }
+        update_batch_totals($db, $batchId);
+        if ($totalDelta !== 0) {
+            query(
+                $db,
+                "UPDATE ingredients SET current_stock = current_stock + ? WHERE id = ?",
+                [decimal($totalDelta, 3), $ingId],
+            );
+        }
+        audit($db, $userId, "STOCK_BATCH_BALANCE_SYNC", $requestId, ["delivery_key" => $key, "batch_id" => $batchId]);
+        return "APPLIED";
     }
     $hash = hash("sha256", json_encode([
         "delivery_key" => $key,
@@ -1178,7 +1250,9 @@ function sync_apply_inventory_op(PDO $db, array $payload, string $txKey, string 
         }
         $sql .= " ORDER BY c.id FOR UPDATE";
         $candidates = query($db, $sql, $params)->fetchAll();
-        $expiredList = array_values(array_filter($candidates, fn($c) => !stock_eligible($c, $at)));
+        $dbNow = database_time($db);
+        $evalAt = $dbNow > $at ? $dbNow : $at;
+        $expiredList = array_values(array_filter($candidates, fn($c) => !stock_eligible($c, $evalAt)));
         $touchedBatches = [];
         $cleared = [];
         foreach ($expiredList as $c) {
@@ -1864,4 +1938,293 @@ function sync_cli_db(): PDO
     $db = connection();
     schema_ready($db);
     return $db;
+}
+
+function sync_cloud_config_path(): string
+{
+    $override = getenv("VV_SYNC_CLOUD_CONFIG");
+    if (is_string($override) && trim($override) !== "") {
+        return trim($override);
+    }
+    return __DIR__ . "/../config/cloud.local.json";
+}
+
+function sync_status_file_path(): string
+{
+    $override = getenv("VV_SYNC_STATUS_FILE");
+    if (is_string($override) && trim($override) !== "") {
+        return trim($override);
+    }
+    return __DIR__ . "/../storage/launcher/sync_status.json";
+}
+
+function sync_trigger_file_path(): string
+{
+    $override = getenv("VV_SYNC_TRIGGER_FILE");
+    if (is_string($override) && trim($override) !== "") {
+        return trim($override);
+    }
+    return __DIR__ . "/../storage/launcher/sync_now.trigger";
+}
+
+function sync_is_local_host(): bool
+{
+    $host = strtolower(trim((string) (settings()["db"]["host"] ?? "")));
+    return in_array($host, ["127.0.0.1", "localhost"], true);
+}
+
+function sync_read_json_file(string $path): ?array
+{
+    if (!is_file($path)) {
+        return null;
+    }
+    $raw = @file_get_contents($path);
+    if (!is_string($raw) || trim($raw) === "") {
+        return null;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function sync_write_json_file(string $path, array $data): void
+{
+    $dir = dirname($path);
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+        throw new RuntimeException("Unable to create sync directory.");
+    }
+    $encoded = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $tmp = $path . ".tmp." . bin2hex(random_bytes(4));
+    if (@file_put_contents($tmp, $encoded, LOCK_EX) === false || !@rename($tmp, $path)) {
+        @unlink($tmp);
+        if (@file_put_contents($path, $encoded, LOCK_EX) === false) {
+            throw new RuntimeException("Unable to write sync file.");
+        }
+    }
+}
+
+function sync_write_trigger_file(string $mode = "normal", bool $requeueFailed = false): void
+{
+    $cleanMode = in_array($mode, ["normal", "mirror", "pull_cloud"], true) ? $mode : "normal";
+    sync_write_json_file(sync_trigger_file_path(), [
+        "mode" => $cleanMode,
+        "requeue_failed" => $requeueFailed,
+        "requested_at" => date(DATE_ATOM),
+    ]);
+}
+
+function sync_management_status(PDO $db): array
+{
+    $metaRows = [];
+    try {
+        foreach ($db->query("SELECT meta_key, meta_value FROM sync_meta")->fetchAll() as $row) {
+            $metaRows[(string) $row["meta_key"]] = (string) ($row["meta_value"] ?? "");
+        }
+    } catch (Throwable) {
+        // Older schema fallback before sync_meta creation
+    }
+
+    $counts = ["pending" => 0, "failed" => 0, "synced" => 0];
+    $recentItems = [];
+    try {
+        foreach ($db->query("SELECT status, COUNT(*) AS cnt FROM sync_outbox GROUP BY status")->fetchAll() as $row) {
+            $st = strtoupper((string) ($row["status"] ?? ""));
+            if ($st === "PENDING" || $st === "IN_FLIGHT") {
+                $counts["pending"] += (int) $row["cnt"];
+            } elseif ($st === "FAILED") {
+                $counts["failed"] += (int) $row["cnt"];
+            } elseif ($st === "SYNCED") {
+                $counts["synced"] += (int) $row["cnt"];
+            }
+        }
+        $recentItems = $db
+            ->query(
+                "SELECT id, entity_type, status, attempts, error_message, created_at
+                 FROM sync_outbox
+                 WHERE status IN ('FAILED', 'PENDING')
+                 ORDER BY CASE WHEN status='FAILED' THEN 0 ELSE 1 END, id DESC
+                 LIMIT 5",
+            )
+            ->fetchAll();
+    } catch (Throwable) {
+        // Fallback if sync_outbox unavailable
+    }
+
+    $inboxCount = 0;
+    $lastInboxAt = null;
+    try {
+        $inboxRow = $db->query("SELECT COUNT(*) AS cnt, MAX(received_at) AS last_at FROM sync_inbox")->fetch();
+        $inboxCount = (int) ($inboxRow["cnt"] ?? 0);
+        $lastInboxAt = $inboxRow["last_at"] ?? null;
+    } catch (Throwable) {
+        // Ignore if table unavailable
+    }
+
+    $rawCfg = sync_read_json_file(sync_cloud_config_path()) ?? [];
+    $cloudUrl = is_string($rawCfg["cloud_url"] ?? null) ? trim($rawCfg["cloud_url"]) : "";
+    $cloudUser = is_string($rawCfg["cloud_user"] ?? null) ? trim($rawCfg["cloud_user"]) : "";
+    $cloudPass = is_string($rawCfg["cloud_pass"] ?? null) ? $rawCfg["cloud_pass"] : "";
+    $shopId = is_string($rawCfg["shop_id"] ?? null) && trim($rawCfg["shop_id"]) !== ""
+        ? trim($rawCfg["shop_id"])
+        : "nearbycafe_intramuros_01";
+    $shopName = is_string($rawCfg["shop_name"] ?? null) && trim($rawCfg["shop_name"]) !== ""
+        ? trim($rawCfg["shop_name"])
+        : "Nearby Café";
+
+    $bridge = sync_read_json_file(sync_status_file_path());
+    $state = strtoupper((string) ($bridge["state"] ?? $metaRows["sync_status"] ?? "OFFLINE"));
+    if ($cloudUser === "" || $cloudPass === "") {
+        if ($bridge === null || $state === "OFFLINE" || $state === "NOT_CONFIGURED") {
+            $state = "NOT_CONFIGURED";
+        }
+    }
+
+    return [
+        "is_local_host" => sync_is_local_host(),
+        "state" => $state,
+        "meta" => [
+            "sync_status" => $metaRows["sync_status"] ?? "",
+            "last_sync_at" => $metaRows["last_sync_at"] ?? null,
+            "last_successful_sync_at" => $metaRows["last_successful_sync_at"] ?? null,
+            "last_sync_attempt_at" => $metaRows["last_sync_attempt_at"] ?? null,
+            "consecutive_failures" => (int) ($metaRows["consecutive_failures"] ?? 0),
+            "sync_last_error" => $metaRows["sync_last_error"] ?? "",
+            "last_reconcile_summary" => $metaRows["last_reconcile_summary"] ?? "",
+            "last_cloud_ingest_at" => $metaRows["last_cloud_ingest_at"] ?? $lastInboxAt,
+        ],
+        "outbox" => $counts,
+        "inbox_total" => $inboxCount,
+        "recent_items" => $recentItems,
+        "config" => [
+            "configured" => $cloudUrl !== "" && $cloudUser !== "" && $cloudPass !== "",
+            "cloud_url" => $cloudUrl ?: "https://nearbycafe.infinityfreeapp.com",
+            "cloud_user" => $cloudUser,
+            "has_password" => $cloudPass !== "",
+            "shop_id" => $shopId,
+            "shop_name" => $shopName,
+            "updated_at" => $rawCfg["updated_at"] ?? null,
+        ],
+        "bridge" => $bridge ? [
+            "state" => $bridge["state"] ?? $state,
+            "pid" => isset($bridge["pid"]) ? (int) $bridge["pid"] : null,
+            "updated_at" => $bridge["updated_at"] ?? null,
+            "pending" => isset($bridge["pending"]) ? (int) $bridge["pending"] : $counts["pending"],
+            "failed" => isset($bridge["failed"]) ? (int) $bridge["failed"] : $counts["failed"],
+            "last_error" => (string) ($bridge["last_error"] ?? ""),
+            "last_sync_at" => $bridge["last_sync_at"] ?? null,
+        ] : null,
+    ];
+}
+
+function sync_management_save_config(PDO $db, array $session, array $body, string $requestId): array
+{
+    if (!sync_is_local_host()) {
+        problem(400, "LOCAL_ONLY", "Cloud sync settings can only be modified from the shop's local host.");
+    }
+    require_once __DIR__ . "/management.php";
+    owner_reauth($db, $session, $body, $requestId);
+
+    $rawUrl = trim((string) ($body["cloud_url"] ?? ""));
+    if ($rawUrl !== "" && !preg_match('#^https?://#i', $rawUrl)) {
+        $rawUrl = "https://" . $rawUrl;
+    }
+    $cloudUrl = rtrim($rawUrl, "/");
+    $parsed = $cloudUrl !== "" ? @parse_url($cloudUrl) : false;
+    if (
+        !$parsed ||
+        empty($parsed["scheme"]) ||
+        !in_array(strtolower((string) $parsed["scheme"]), ["http", "https"], true) ||
+        empty($parsed["host"]) ||
+        strlen($cloudUrl) > 255
+    ) {
+        problem(422, "VALIDATION", "Enter a valid Cloud URL (for example, https://nearbycafe.infinityfreeapp.com).");
+    }
+
+    $cloudUser = trim((string) ($body["cloud_user"] ?? ""));
+    if ($cloudUser === "" || strlen($cloudUser) > 100 || preg_match('/[\r\n]/', $cloudUser)) {
+        problem(422, "VALIDATION", "Enter a valid Cloud Owner username or email.");
+    }
+
+    $cfgPath = sync_cloud_config_path();
+    $existing = sync_read_json_file($cfgPath) ?? [];
+    $rawPass = $body["cloud_pass"] ?? "";
+    $cloudPass = is_string($rawPass) && trim($rawPass) !== ""
+        ? trim($rawPass)
+        : (is_string($existing["cloud_pass"] ?? null) ? $existing["cloud_pass"] : "");
+    if ($cloudPass === "" || strlen($cloudPass) > 128) {
+        problem(422, "VALIDATION", "Enter the Cloud Owner password (up to 128 characters).");
+    }
+
+    $shopIdRaw = trim((string) ($body["shop_id"] ?? ($existing["shop_id"] ?? "nearbycafe_intramuros_01")));
+    if ($shopIdRaw === "") {
+        $shopIdRaw = "nearbycafe_intramuros_01";
+    }
+    if (!preg_match('/^[A-Za-z0-9_-]{2,64}$/D', $shopIdRaw)) {
+        problem(422, "VALIDATION", "Shop ID must be 2–64 characters using letters, numbers, underscores, or hyphens.");
+    }
+
+    $shopNameRaw = trim((string) ($body["shop_name"] ?? ($existing["shop_name"] ?? "Nearby Café")));
+    if ($shopNameRaw === "") {
+        $shopNameRaw = "Nearby Café";
+    }
+
+    $payload = [
+        "cloud_url" => $cloudUrl,
+        "cloud_user" => $cloudUser,
+        "cloud_pass" => $cloudPass,
+        "shop_id" => $shopIdRaw,
+        "shop_name" => substr($shopNameRaw, 0, 120),
+        "updated_at" => date(DATE_ATOM),
+    ];
+    sync_write_json_file($cfgPath, $payload);
+
+    foreach (["sync_status" => "RECONNECTING", "sync_last_error" => "", "consecutive_failures" => "0"] as $k => $v) {
+        query(
+            $db,
+            "INSERT INTO sync_meta (meta_key, meta_value, updated_at) VALUES (?, ?, NOW())
+             ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value), updated_at = NOW()",
+            [$k, $v],
+        );
+    }
+    sync_write_trigger_file("normal", false);
+    audit($db, (int) $session["user"]["id"], "CLOUD_SYNC_CONFIG_UPDATED", $requestId, [
+        "cloud_url" => $cloudUrl,
+        "cloud_user" => $cloudUser,
+        "shop_id" => $shopIdRaw,
+    ]);
+    return sync_management_status($db);
+}
+
+function sync_management_action(PDO $db, array $session, array $body, string $requestId): array
+{
+    if (!sync_is_local_host()) {
+        problem(400, "LOCAL_ONLY", "Cloud sync triggers can only be run from the shop's local host.");
+    }
+    current_session($db, $session, true);
+    $action = trim((string) ($body["action"] ?? ""));
+    if (!in_array($action, ["sync_now", "retry_failed", "mirror_to_cloud", "pull_from_cloud"], true)) {
+        problem(422, "VALIDATION", "Choose sync_now, retry_failed, mirror_to_cloud, or pull_from_cloud.");
+    }
+
+    $requeued = 0;
+    if ($action === "retry_failed" || $action === "mirror_to_cloud") {
+        $stmt = query(
+            $db,
+            "UPDATE sync_outbox SET status='PENDING', attempts=0, error_message=NULL WHERE status='FAILED'",
+        );
+        $requeued = $stmt->rowCount();
+    }
+    $triggerMode = match ($action) {
+        "mirror_to_cloud" => "mirror",
+        "pull_from_cloud" => "pull_cloud",
+        default => "normal",
+    };
+    sync_write_trigger_file(
+        $triggerMode,
+        $action === "retry_failed" || $action === "mirror_to_cloud",
+    );
+    audit($db, (int) $session["user"]["id"], "CLOUD_SYNC_ACTION", $requestId, [
+        "action" => $action,
+        "requeued" => $requeued,
+    ]);
+    return sync_management_status($db) + ["requeued_count" => $requeued, "triggered_action" => $action];
 }

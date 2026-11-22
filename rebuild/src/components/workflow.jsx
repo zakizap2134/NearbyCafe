@@ -21,6 +21,29 @@ export const paymentMethodLabel = (method) => {
   const code = String(method || "CASH").toUpperCase();
   return PAYMENT_METHODS.find((m) => m.code === code)?.label || code;
 };
+/**
+ * Derive a deterministic 6-character uppercase alphanumeric Order Code
+ * from a sale's UUID transaction_key so Local and Cloud display identical #XXXXXX codes.
+ */
+export function orderCode(saleOrKey) {
+  const raw =
+    typeof saleOrKey === "string"
+      ? saleOrKey
+      : saleOrKey?.order_code ||
+        saleOrKey?.transaction_key ||
+        saleOrKey?.key ||
+        "";
+  const clean = String(raw)
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toUpperCase();
+  if (clean.length >= 6) return clean.slice(0, 6);
+  if (clean.length > 0) return clean;
+  const fallback =
+    typeof saleOrKey === "object" && saleOrKey
+      ? (saleOrKey.id ?? saleOrKey.sale_id)
+      : null;
+  return fallback != null && fallback !== "" ? String(fallback) : "------";
+}
 export function ErrorNotice({ error }) {
   return (
     error && (
@@ -51,6 +74,7 @@ export function Select({ label, children, ...props }) {
 }
 export function Receipt({ sale, onVoid, onReloadItems, onPrint, onClose }) {
   if (!sale) return null;
+  const code = orderCode(sale);
   const isVoided = sale.status === "voided";
   const payMethod = String(sale.payment_method || "CASH").toUpperCase();
   const payLabel = paymentMethodLabel(payMethod);
@@ -61,7 +85,7 @@ export function Receipt({ sale, onVoid, onReloadItems, onPrint, onClose }) {
     >
       <Brand compact />
       <div className="section-heading">
-        <h2>Sale #{sale.id} confirmed</h2>
+        <h2>Sale #{code} confirmed</h2>
         <div className="button-row">
           {isVoided && <span className="pill pill-voided">VOIDED</span>}
           <span className="pill">{payLabel}</span>
@@ -80,9 +104,6 @@ export function Receipt({ sale, onVoid, onReloadItems, onPrint, onClose }) {
         {sale.sale_at} · Manila time
         {sale.cashier_name ? ` · Cashier: ${sale.cashier_name}` : ""}
         {sale.payment_reference ? ` · ${payLabel} Ref #${sale.payment_reference}` : ""}
-        {sale.transaction_key
-          ? ` · Key ${sale.transaction_key.slice(0, 8)}`
-          : ""}
       </p>
       {isVoided && (
         <div className="void-banner">
@@ -154,7 +175,7 @@ export function Receipt({ sale, onVoid, onReloadItems, onPrint, onClose }) {
             className="danger"
             onClick={() => onVoid(sale)}
           >
-            Void order #{sale.id}
+            Void order #{code}
           </button>
         )}
         {isVoided && onReloadItems && (
@@ -164,7 +185,7 @@ export function Receipt({ sale, onVoid, onReloadItems, onPrint, onClose }) {
         )}
       </div>
       <p className="subtle receipt-note">
-        Project sale confirmation · Powered by VenueVue
+        Nearby Café · Sale Summary
       </p>
     </section>
   );
@@ -188,6 +209,7 @@ export function OrderSuccessModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [sale, onClose]);
   if (!sale) return null;
+  const code = orderCode(sale);
   const payMethod = String(sale.payment_method || "CASH").toUpperCase();
   const payLabel = paymentMethodLabel(payMethod);
   return (
@@ -210,13 +232,10 @@ export function OrderSuccessModal({
             <p className="eyebrow">CHECKOUT COMPLETE · {payLabel.toUpperCase()}</p>
             <h2>Order Registered Successfully</h2>
             <h3 className="order-success-subhead">
-              Sale #{sale.id} confirmed ({payLabel}
+              Sale #{code} confirmed ({payLabel}
               {sale.payment_reference ? ` · Ref #${sale.payment_reference}` : ""})
             </h3>
             <p className="subtle">
-              {sale.transaction_key
-                ? `Key ${sale.transaction_key.slice(0, 8)} · `
-                : ""}
               {sale.sale_at} · {sale.cashier_name || cashierName || "Staff"}
             </p>
             {sale.customer_name && (
@@ -300,6 +319,7 @@ export function VoidSaleModal({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(null);
   if (!sale) return null;
+  const code = orderCode(sale);
   const isOwner = user?.role === "OWNER";
   async function handleSubmit(e) {
     e.preventDefault();
@@ -334,19 +354,19 @@ export function VoidSaleModal({
     <div
       className="order-success-overlay no-print"
       role="dialog"
-      aria-label={`Void sale #${sale.id}`}
+      aria-label={`Void sale #${code}`}
     >
       <div className="panel order-success-dialog void-dialog">
         <div className="section-heading">
           <div>
             <p className="eyebrow">OWNER AUTHORIZATION</p>
-            <h2>Void Order #{sale.id}</h2>
+            <h2>Void Order #{code}</h2>
           </div>
           <span className="pill">{money(sale.total_gross)}</span>
         </div>
         <p className="subtle">
-          Voiding marks this transaction as voided, excludes it from active shift
-          sales, and records an immutable audit event.
+          Voided orders are excluded from shift totals and logged in the audit
+          trail.
         </p>
         <ErrorNotice error={error} />
         <form onSubmit={handleSubmit}>
@@ -372,7 +392,7 @@ export function VoidSaleModal({
               placeholder="Explain why this order is being voided"
             />
             <Select
-              label="Inventory handling (FEFO stock)"
+              label="Stock handling"
               value={restoreStock}
               onChange={(e) => setRestoreStock(e.target.value)}
             >
@@ -418,7 +438,7 @@ export function VoidSaleModal({
                 Cancel
               </button>
               <button type="submit" className="danger" disabled={busy}>
-                {busy ? "Voiding order…" : `Confirm Void #${sale.id}`}
+                {busy ? "Voiding order…" : `Confirm Void #${code}`}
               </button>
             </div>
           </fieldset>

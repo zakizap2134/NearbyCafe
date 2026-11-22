@@ -17,6 +17,7 @@ import {
   variantLabel,
   productImageUrl,
   paymentMethodLabel,
+  orderCode,
   ErrorNotice,
   Field,
   Select,
@@ -24,6 +25,7 @@ import {
   VoidSaleModal,
 } from "../components/workflow";
 import SalesTrendChart from "../components/SalesTrendChart";
+import CloudSyncPanel from "../components/CloudSyncPanel";
 import {
   SIZE_OUNCES,
   ICE_FILL_LEVELS,
@@ -666,7 +668,8 @@ export default function Management({ user, token, expired }) {
     [loading, setLoading] = useState(true),
     [receipt, setReceipt] = useState(null),
     [voidTarget, setVoidTarget] = useState(null),
-    [presetStockOp, setPresetStockOp] = useState(null);
+    [presetStockOp, setPresetStockOp] = useState(null),
+    [syncAlert, setSyncAlert] = useState(null);
   const [ingredient, setIngredient] = useState(emptyIngredient),
     [product, setProduct] = useState(emptyProduct),
     [variant, setVariant] = useState(emptyVariant),
@@ -703,6 +706,9 @@ export default function Management({ user, token, expired }) {
     setLoading(true);
     try {
       setData(await api("management", { token }));
+      api("management/sync-status", { token })
+        .then(setSyncAlert)
+        .catch(() => {});
       return true;
     } catch (e) {
       setError(e);
@@ -1254,11 +1260,8 @@ export default function Management({ user, token, expired }) {
         <div className="management-main">
           <div className="page-heading">
             <div>
-              <p className="eyebrow">YOUR SHOP, AT A GLANCE</p>
+              <p className="eyebrow">ADMINISTRATION</p>
               <h1>Management</h1>
-              <p className="subtle">
-                Your menu, stock, sales and team — all in one place.
-              </p>
             </div>
             <button
               disabled={busy || loading}
@@ -1281,6 +1284,21 @@ export default function Management({ user, token, expired }) {
               </button>
             </section>
           )}
+          {syncAlert?.is_local_host &&
+            (syncAlert.state === "AUTH_ERROR" || (syncAlert.outbox?.failed ?? 0) > 0) &&
+            tab !== "Backup & restore" && (
+              <section className="panel section-space cloud-sync-alert-banner" aria-label="Cloud sync needs attention">
+                <h2>Cloud sync needs attention</h2>
+                <p>
+                  {syncAlert.state === "AUTH_ERROR"
+                    ? "Your saved Cloud Owner login was rejected. Update it in Backup & restore so local data keeps syncing."
+                    : `${syncAlert.outbox?.failed} queued sync event(s) failed and need retry in Backup & restore.`}
+                </p>
+                <button className="primary" onClick={() => setTab("Backup & restore")}>
+                  Fix Cloud Sync
+                </button>
+              </section>
+            )}
           <ErrorNotice error={error} />
           {notice && (
             <p className="success" role="status">
@@ -1295,7 +1313,7 @@ export default function Management({ user, token, expired }) {
             onVoided={async (updated) => {
               setVoidTarget(null);
               setReceipt(updated);
-              setNotice(`Sale #${updated.id} has been voided.`);
+              setNotice(`Sale #${orderCode(updated)} has been voided.`);
               await refresh();
             }}
           />
@@ -1326,7 +1344,14 @@ export default function Management({ user, token, expired }) {
                 />
               )}
               {tab === "Backup & restore" && (
-                <BackupRestore token={token} expired={expired} />
+                <>
+                  <CloudSyncPanel
+                    token={token}
+                    expired={expired}
+                    onStatusChange={setSyncAlert}
+                  />
+                  <BackupRestore token={token} expired={expired} />
+                </>
               )}
               {tab === "Account security" && (
                 <AccountSecurity
@@ -1431,7 +1456,7 @@ export default function Management({ user, token, expired }) {
                   <section className="panel warnings-center-panel section-space">
                     <div className="section-heading">
                       <div>
-                        <p className="eyebrow">PROACTIVE HEALTH & READINESS</p>
+                        <p className="eyebrow">ALERTS & STOCK</p>
                         <h2>Stock, Variant & Menu Warnings</h2>
                       </div>
                       <div className="button-row" style={{ marginTop: 0 }}>
@@ -1670,54 +1695,57 @@ export default function Management({ user, token, expired }) {
                           "Details",
                         ]}
                       >
-                        {data.sales.recent.map((s) => (
-                          <tr key={s.id}>
-                            <td>#{s.id}</td>
-                            <td>{s.sale_at}</td>
-                            <td>
-                              {s.customer_name ? (
-                                <span className="customer-tag">
-                                  <strong>{s.customer_name}</strong>
-                                </span>
-                              ) : (
-                                <span className="subtle">—</span>
-                              )}
-                            </td>
-                            <td>
-                              <span className="pill">
-                                {paymentMethodLabel(s.payment_method)}
-                              </span>
-                              {s.payment_reference && (
-                                <small>Ref #{s.payment_reference}</small>
-                              )}
-                            </td>
-                            <td>
-                              {s.status === "voided" ? (
-                                <span className="pill pill-voided">VOIDED</span>
-                              ) : (
-                                "Completed"
-                              )}
-                            </td>
-                            <td>{money(s.total_gross)}</td>
-                            <td>{money(s.total_net)}</td>
-                            <td>{money(s.total_vat)}</td>
-                            <td>
-                              <div className="button-row">
-                                <button onClick={() => showReceipt(s.id)}>
-                                  View sale #{s.id}
-                                </button>
-                                {s.status !== "voided" && (
-                                  <button
-                                    className="danger"
-                                    onClick={() => setVoidTarget(s)}
-                                  >
-                                    Void #{s.id}
-                                  </button>
+                        {data.sales.recent.map((s) => {
+                          const code = orderCode(s);
+                          return (
+                            <tr key={s.id}>
+                              <td className="order-code">#{code}</td>
+                              <td>{s.sale_at}</td>
+                              <td>
+                                {s.customer_name ? (
+                                  <span className="customer-tag">
+                                    <strong>{s.customer_name}</strong>
+                                  </span>
+                                ) : (
+                                  <span className="subtle">—</span>
                                 )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                              <td>
+                                <span className="pill">
+                                  {paymentMethodLabel(s.payment_method)}
+                                </span>
+                                {s.payment_reference && (
+                                  <small>Ref #{s.payment_reference}</small>
+                                )}
+                              </td>
+                              <td>
+                                {s.status === "voided" ? (
+                                  <span className="pill pill-voided">VOIDED</span>
+                                ) : (
+                                  "Completed"
+                                )}
+                              </td>
+                              <td>{money(s.total_gross)}</td>
+                              <td>{money(s.total_net)}</td>
+                              <td>{money(s.total_vat)}</td>
+                              <td>
+                                <div className="button-row">
+                                  <button onClick={() => showReceipt(s.id)}>
+                                    View sale #{code}
+                                  </button>
+                                  {s.status !== "voided" && (
+                                    <button
+                                      className="danger"
+                                      onClick={() => setVoidTarget(s)}
+                                    >
+                                      Void #{code}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </Table>
                     )}
                   </section>
@@ -1776,9 +1804,7 @@ export default function Management({ user, token, expired }) {
                       )}
                     />
                     <p className="subtle small">
-                      Starting guide: fresh milk 48 h; plant milk 72 h; syrup
-                      720 h; beans 168 h. Existing opened containers keep their
-                      recorded use-by.
+                      Typical shelf life: milk 48 h, syrups 720 h, beans 168 h.
                     </p>
                     <Active
                       value={ingredient.is_active}
@@ -1906,9 +1932,7 @@ export default function Management({ user, token, expired }) {
                         {...input(product, setProduct, "category")}
                       />
                       <div className="quick-preset-row">
-                        <span className="preset-caption">
-                          Quick categories (1-click):
-                        </span>
+                        <span className="preset-caption">Categories:</span>
                         <div className="quick-chip-group">
                           {Array.from(
                             new Set([
@@ -2153,7 +2177,7 @@ export default function Management({ user, token, expired }) {
                       </Select>
                       <div className="quick-preset-row">
                         <span className="preset-caption">
-                          Quick size & temp combo (1-click):
+                          Size & temperature:
                         </span>
                         <div className="quick-chip-group">
                           {[
@@ -2303,9 +2327,6 @@ export default function Management({ user, token, expired }) {
                             setVariant({ ...variant, sku: e.target.value.toUpperCase() });
                           }}
                         />
-                        <p className="subtle small" style={{ marginTop: "4px" }}>
-                          Format: Store-Category-Product-Oz-Temp (e.g. <code>NRC-ES-SL-16-IC</code>). You can customize this code before saving.
-                        </p>
                       </div>
                       <Field
                         label="VAT-inclusive price"
@@ -2315,7 +2336,7 @@ export default function Management({ user, token, expired }) {
                       />
                       <div className="quick-preset-row">
                         <span className="preset-caption">
-                          Quick prices (1-click):
+                          Quick prices:
                         </span>
                         <div className="quick-chip-group">
                           {[
@@ -2453,8 +2474,7 @@ export default function Management({ user, token, expired }) {
             <section className="panel">
               <h2>Recipe per variant</h2>
               <p className="subtle">
-                Enter exact base-unit quantities for one drink. Include cups,
-                lids, ice and straws where needed. A variant with no recipe
+                Ingredients deducted per serving. Variants without a recipe
                 cannot be sold.
               </p>
               <form
@@ -2518,18 +2538,12 @@ export default function Management({ user, token, expired }) {
                               ? ` · ${selectedRecipeVar.temperature === "ICED" ? "Iced" : "Hot"}`
                               : ""}
                           </span>
-                          {showIceHelper && activeIceIng && (
-                            <span className="subtle small">
-                              Ice ratio per cup size scales cleanly across S (12oz), M (16oz), and L (22oz).
-                            </span>
-                          )}
                         </div>
                         {showIceHelper && (
                           <div className="recipe-ice-panel">
                             {!activeIceIng ? (
                               <p className="subtle small" style={{ margin: 0 }}>
-                                Tip: Add an active <strong>Ice</strong> ingredient in the Ingredients tab (e.g.{" "}
-                                <code>g</code>, <code>mL</code>, or <code>units</code>) to use 1-click cup-size ice presets.
+                                Add an active <strong>Ice</strong> ingredient under Ingredients to enable size presets.
                               </p>
                             ) : (
                               <>
@@ -2633,7 +2647,7 @@ export default function Management({ user, token, expired }) {
                         <div className="recipe-copy-helper">
                           <div className="recipe-copy-controls">
                             <Select
-                              label="Copy recipe from another variant (1-click)"
+                              label="Copy from another variant"
                               value={copySourceVariant}
                               onChange={(e) =>
                                 setCopySourceVariant(e.target.value)
@@ -2806,9 +2820,7 @@ export default function Management({ user, token, expired }) {
               <section className="panel">
                 <h2>Receive stock</h2>
                 <p className="subtle">
-                  Each delivery and expiration stays separate. Enter individual
-                  container sizes so opening one carton does not start the
-                  shelf-life clock for the others.
+                  Each batch tracks its own expiration date and opened shelf life.
                 </p>
                 <form onSubmit={receive}>
                   <fieldset disabled={busy}>

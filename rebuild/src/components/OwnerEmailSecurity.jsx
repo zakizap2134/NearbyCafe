@@ -308,10 +308,10 @@ export default function OwnerEmailSecurity({ user, token, expired, onPrepared })
         <section className="panel" style={{ border: "1px dashed #c89d7c" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" }}>
             <div>
-              <p className="eyebrow">SYSTEM ADMIN · HIDDEN PANEL</p>
+              <p className="eyebrow">EMAIL SETTINGS</p>
               <h2>Email Delivery & Gmail SMTP Setup</h2>
               <p className="subtle small">
-                Connect your Gmail account so the system can dispatch real 6-digit verification codes to your phone and email inbox.
+                Connect a Gmail account to send password reset verification codes.
               </p>
             </div>
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "6px" }}>

@@ -69,6 +69,9 @@ try {
         "management/backup" => "POST",
         "management/restore-preview" => "POST",
         "management/restore" => "POST",
+        "management/sync-status" => "GET",
+        "management/sync-config" => "POST",
+        "management/sync-action" => "POST",
         "sync/push" => "POST",
         "sync/pull" => "GET",
         "sync/ack" => "POST",
@@ -224,6 +227,27 @@ try {
         respond(200, [
             "ok" => true,
             "data" => sync_export_sales_endpoint($db, $body),
+            "request_id" => $requestId,
+        ]);
+    }
+    if ($route === "management/sync-status") {
+        respond(200, [
+            "ok" => true,
+            "data" => sync_management_status($db),
+            "request_id" => $requestId,
+        ]);
+    }
+    if ($route === "management/sync-config") {
+        respond(200, [
+            "ok" => true,
+            "data" => sync_management_save_config($db, $session, $body, $requestId),
+            "request_id" => $requestId,
+        ]);
+    }
+    if ($route === "management/sync-action") {
+        respond(200, [
+            "ok" => true,
+            "data" => sync_management_action($db, $session, $body, $requestId),
             "request_id" => $requestId,
         ]);
     }

@@ -153,15 +153,20 @@ function today_sales(PDO $db, string $at): array
             "void_gross" => "0.00",
         ];
     }
+    $recent = query(
+        $db,
+        "SELECT id,transaction_key,user_id,sale_at,payment_method,payment_reference,customer_name,total_gross,total_net,total_vat,status,void_reason,voided_at FROM sales WHERE sale_at>=? AND sale_at<DATE_ADD(?,INTERVAL 1 DAY) ORDER BY sale_at DESC, id DESC LIMIT 10",
+        [$date, $date],
+    )->fetchAll();
+    foreach ($recent as &$r) {
+        $r["order_code"] = sale_order_code($r["transaction_key"] ?? null, $r["id"] ?? null);
+    }
+    unset($r);
     return [
         "date" => $date,
         "totals" => $totals,
         "weekly" => $weekly,
-        "recent" => query(
-            $db,
-            "SELECT id,transaction_key,user_id,sale_at,payment_method,payment_reference,customer_name,total_gross,total_net,total_vat,status,void_reason,voided_at FROM sales WHERE sale_at>=? AND sale_at<DATE_ADD(?,INTERVAL 1 DAY) ORDER BY id DESC LIMIT 10",
-            [$date, $date],
-        )->fetchAll(),
+        "recent" => $recent,
     ];
 }
 function product_uploads_dir(): string

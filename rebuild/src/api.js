@@ -9,6 +9,14 @@ export class ApiError extends Error {
     this.reference = reference;
   }
 }
+function isLocalAppHost() {
+  if (typeof window === "undefined") return true;
+  const h = window.location.hostname.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local")) {
+    return true;
+  }
+  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h);
+}
 export async function api(
   route,
   { token, body, signal, query = {}, timeout = 12000 } = {},
@@ -36,7 +44,9 @@ export async function api(
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new ApiError(
-      "Cannot reach the local host. Check that the host and shop Wi-Fi are running.",
+      isLocalAppHost()
+        ? "Cannot reach the local host. Check that the host and shop Wi-Fi are running."
+        : "Cannot reach the server. Check your internet connection and retry.",
     );
   }
   const rawText = await response.text().catch(() => "");

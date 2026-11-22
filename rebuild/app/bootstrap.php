@@ -307,6 +307,18 @@ function ensure_void_and_image_schema(PDO $db): void
                 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         );
+        foreach (["sync_inbox", "sync_outbox"] as $syncTbl) {
+            $maxLen = (int) $db
+                ->query(
+                    "SELECT COALESCE(CHARACTER_MAXIMUM_LENGTH, 0) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='{$syncTbl}' AND COLUMN_NAME='transaction_key'",
+                )
+                ->fetchColumn();
+            if ($maxLen > 0 && $maxLen < 64) {
+                $db->exec(
+                    "ALTER TABLE `{$syncTbl}` MODIFY COLUMN `transaction_key` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+                );
+            }
+        }
     } catch (Throwable) {
         // Sync tables already exist or will fail the explicit verification below
     }

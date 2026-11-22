@@ -132,3 +132,18 @@ function whole_units(array $ingredient, int $qty): void
         );
     }
 }
+/**
+ * Derive a deterministic 6-character uppercase alphanumeric Order Code
+ * from a sale's UUID transaction_key so Local and Cloud show identical #XXXXXX IDs.
+ */
+function sale_order_code(?string $transactionKey, int|string|null $fallbackId = null): string
+{
+    $clean = strtoupper((string) preg_replace("/[^a-zA-Z0-9]/", "", (string) ($transactionKey ?? "")));
+    if (strlen($clean) >= 6) {
+        return substr($clean, 0, 6);
+    }
+    if ($clean !== "") {
+        return $clean;
+    }
+    return $fallbackId !== null && $fallbackId !== "" ? (string) $fallbackId : "------";
+}

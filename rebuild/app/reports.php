@@ -412,7 +412,7 @@ function build_styled_xlsx(
     ], 22.0);
     foreach ($rows as $r) {
         $addRow([
-            ["v" => "#" . $r["sale_id"], "s" => 7, "t" => "str"],
+            ["v" => "#" . sale_order_code($r["transaction_key"] ?? null, $r["sale_id"]), "s" => 7, "t" => "str"],
             ["v" => $r["sale_at"], "s" => 7, "t" => "str"],
             ["v" => $r["cashier"], "s" => 7, "t" => "str"],
             ["v" => $r["sku"], "s" => 7, "t" => "str"],
@@ -462,7 +462,7 @@ function build_styled_xlsx(
         ], 22.0);
         foreach ($voidRows as $vr) {
             $addRow([
-                ["v" => "#" . $vr["sale_id"], "s" => 7, "t" => "str"],
+                ["v" => "#" . sale_order_code($vr["transaction_key"] ?? null, $vr["sale_id"]), "s" => 7, "t" => "str"],
                 ["v" => $vr["sale_at"], "s" => 7, "t" => "str"],
                 ["v" => $vr["cashier"], "s" => 7, "t" => "str"],
                 ["v" => $vr["voided_by_name"], "s" => 7, "t" => "str"],
@@ -667,6 +667,15 @@ function report_data(PDO $db, array $params, bool $csv = false): array
         [$from, $end],
     )->fetchAll();
     if (!$csv) {
+        $salesRows = query(
+            $db,
+            "SELECT s.*,u.display_name AS cashier,v.display_name AS voided_by_name FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users v ON v.id=s.voided_by WHERE sale_at>=? AND sale_at<? ORDER BY sale_at DESC,s.id DESC LIMIT 50 OFFSET $offset",
+            [$from, $end],
+        )->fetchAll();
+        foreach ($salesRows as &$sr) {
+            $sr["order_code"] = sale_order_code($sr["transaction_key"] ?? null, $sr["id"] ?? null);
+        }
+        unset($sr);
         return [
             "from" => $from,
             "to" => $to,
@@ -674,11 +683,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
             "totals" => $totals,
             "vat_remittance" => $totals["vat"],
             "daily" => $daily,
-            "sales" => query(
-                $db,
-                "SELECT s.*,u.display_name AS cashier,v.display_name AS voided_by_name FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users v ON v.id=s.voided_by WHERE sale_at>=? AND sale_at<? ORDER BY sale_at DESC,s.id DESC LIMIT 50 OFFSET $offset",
-                [$from, $end],
-            )->fetchAll(),
+            "sales" => $salesRows,
         ];
     }
 
@@ -703,7 +708,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
 
     $rows = query(
         $db,
-        "SELECT s.id AS sale_id,s.sale_at,u.display_name AS cashier,s.payment_method,s.payment_reference,s.customer_name,COALESCE(v.sku,'-') AS sku,COALESCE(p.name,i.variant_label) AS product_name,COALESCE(p.category,'Uncategorized') AS category,i.variant_label,i.qty,i.unit_price,i.line_gross AS gross,i.line_net AS net,i.line_vat AS vat,s.vat_rate,s.cash_received,s.change_due FROM sale_items i JOIN sales s ON s.id=i.sale_id JOIN users u ON u.id=s.user_id LEFT JOIN product_variants v ON v.id=i.variant_id LEFT JOIN products p ON p.id=v.product_id WHERE s.status='completed' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id,i.id",
+        "SELECT s.id AS sale_id,s.transaction_key,s.sale_at,u.display_name AS cashier,s.payment_method,s.payment_reference,s.customer_name,COALESCE(v.sku,'-') AS sku,COALESCE(p.name,i.variant_label) AS product_name,COALESCE(p.category,'Uncategorized') AS category,i.variant_label,i.qty,i.unit_price,i.line_gross AS gross,i.line_net AS net,i.line_vat AS vat,s.vat_rate,s.cash_received,s.change_due FROM sale_items i JOIN sales s ON s.id=i.sale_id JOIN users u ON u.id=s.user_id LEFT JOIN product_variants v ON v.id=i.variant_id LEFT JOIN products p ON p.id=v.product_id WHERE s.status='completed' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id,i.id",
         [$from, $end],
     )->fetchAll();
 
@@ -773,7 +778,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
         $voidRows = $includeVoided
             ? query(
                 $db,
-                "SELECT s.id AS sale_id,s.sale_at,u.display_name AS cashier,COALESCE(vb.display_name,'Owner') AS voided_by_name,s.voided_at,s.void_reason,s.total_gross AS gross,s.total_net AS net,s.total_vat AS vat FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users vb ON vb.id=s.voided_by WHERE s.status='voided' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id",
+                "SELECT s.id AS sale_id,s.transaction_key,s.sale_at,u.display_name AS cashier,COALESCE(vb.display_name,'Owner') AS voided_by_name,s.voided_at,s.void_reason,s.total_gross AS gross,s.total_net AS net,s.total_vat AS vat FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users vb ON vb.id=s.voided_by WHERE s.status='voided' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id",
                 [$from, $end],
             )->fetchAll()
             : [];
@@ -824,7 +829,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
         ]);
         foreach ($rows as $row) {
             csv_put_row($stream, [
-                $row["sale_id"],
+                "#" . sale_order_code($row["transaction_key"] ?? null, $row["sale_id"]),
                 " " . $row["sale_at"],
                 csv_safe_cell($row["cashier"]),
                 csv_safe_cell($row["sku"]),
@@ -1208,7 +1213,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
         ]);
         foreach ($rows as $row) {
             csv_put_row($stream, [
-                $row["sale_id"],
+                "#" . sale_order_code($row["transaction_key"] ?? null, $row["sale_id"]),
                 " " . $row["sale_at"],
                 csv_safe_cell($row["cashier"]),
                 csv_safe_cell($row["sku"]),
@@ -1250,7 +1255,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
         if ($includeVoided) {
             $voidRows = query(
                 $db,
-                "SELECT s.id AS sale_id,s.sale_at,u.display_name AS cashier,COALESCE(vb.display_name,'Owner') AS voided_by_name,s.voided_at,s.void_reason,s.total_gross AS gross,s.total_net AS net,s.total_vat AS vat FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users vb ON vb.id=s.voided_by WHERE s.status='voided' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id",
+                "SELECT s.id AS sale_id,s.transaction_key,s.sale_at,u.display_name AS cashier,COALESCE(vb.display_name,'Owner') AS voided_by_name,s.voided_at,s.void_reason,s.total_gross AS gross,s.total_net AS net,s.total_vat AS vat FROM sales s JOIN users u ON u.id=s.user_id LEFT JOIN users vb ON vb.id=s.voided_by WHERE s.status='voided' AND s.sale_at>=? AND s.sale_at<? ORDER BY s.sale_at,s.id",
                 [$from, $end],
             )->fetchAll();
             csv_put_row($stream, []);
@@ -1268,7 +1273,7 @@ function report_data(PDO $db, array $params, bool $csv = false): array
             ]);
             foreach ($voidRows as $vr) {
                 csv_put_row($stream, [
-                    $vr["sale_id"],
+                    "#" . sale_order_code($vr["transaction_key"] ?? null, $vr["sale_id"]),
                     " " . $vr["sale_at"],
                     csv_safe_cell($vr["cashier"]),
                     csv_safe_cell($vr["voided_by_name"]),

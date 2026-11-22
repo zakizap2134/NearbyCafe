@@ -98,7 +98,7 @@ export default function AccountSecurity({ user, token, expired, onPrepared }) {
             <p role="status">
               {loading
                 ? "Loading staff accounts…"
-                : "Staff list unavailable. Retry when the host is reachable."}
+                : "Staff list unavailable. Check connection and retry."}
             </p>
             <button disabled={loading} onClick={load}>
               Retry staff list

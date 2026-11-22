@@ -6,6 +6,7 @@ import {
   productImageUrl,
   PAYMENT_METHODS,
   paymentMethodLabel,
+  orderCode,
   ErrorNotice,
   Receipt,
   OrderSuccessModal,
@@ -351,7 +352,7 @@ export default function Register({ user, token, expired }) {
         cash: targetSale.cash_received ?? "",
       });
       setNotice(
-        `Loaded ${rebuilt.length} item(s) from Sale #${targetSale.id} into Current Order for adjustment.`,
+        `Loaded ${rebuilt.length} item(s) from Sale #${orderCode(targetSale)} into Current Order for adjustment.`,
       );
     }
   }
@@ -375,7 +376,7 @@ export default function Register({ user, token, expired }) {
       setError(null);
       edit({ basket: rebuilt, cash: "" });
       setNotice(
-        `Repeated ${rebuilt.length} item(s) from Sale #${last.sale_id || "last order"} into Current order.`,
+        `Repeated ${rebuilt.length} item(s) from Sale #${orderCode(last.sale || last.key || { id: last.sale?.id ?? last.sale_id })} into Current order.`,
       );
     } else {
       setError(
@@ -395,7 +396,7 @@ export default function Register({ user, token, expired }) {
     if (reloadToBasket) {
       reloadSaleToBasket(updatedSale);
     } else {
-      setNotice(`Sale #${updatedSale.id} has been voided.`);
+      setNotice(`Sale #${orderCode(updatedSale)} has been voided.`);
     }
   }
   async function submit() {
@@ -515,11 +516,8 @@ export default function Register({ user, token, expired }) {
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">THE COUNTER</p>
+          <p className="eyebrow">COUNTER POS</p>
           <h1>Register</h1>
-          <p className="subtle">
-            Choose a drink, select its size, and take a cash payment.
-          </p>
         </div>
         <button
           onClick={() => {
@@ -573,16 +571,15 @@ export default function Register({ user, token, expired }) {
             </button>
           </div>
           <p>
-            Saved on this device. Submission retries automatically while
-            Register is open. Stock is checked by the host; a saved order is not
-            a completed sale. Do not collect cash again for a retry.
+            Waiting to send — retries automatically while online. Do not
+            collect payment again.
           </p>
           {pending.map((order) => (
             <article className="pending-order" key={order.key}>
               <h3>
                 {order.state === "review"
                   ? "Order needs review"
-                  : "Awaiting host confirmation"}
+                  : "Pending confirmation"}
               </h3>
               <small>
                 Order {order.key.slice(0, 8)} ·{" "}
@@ -678,15 +675,15 @@ export default function Register({ user, token, expired }) {
             </section>
           )}
           <Field
-            label="Find a drink (Press / to search)"
-            placeholder="Search name or category"
+            label="Search menu"
+            placeholder="Search drink or category"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           >
             <input
               ref={searchInputRef}
               aria-label="Find a drink"
-              placeholder="Search name or category (Press / to focus, Esc to clear)"
+              placeholder="Search drink or category"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
@@ -752,12 +749,14 @@ export default function Register({ user, token, expired }) {
               <h2>
                 {search || hideOutOfStock
                   ? "No matching drinks"
-                  : "No drinks available yet"}
+                  : "No drinks available"}
               </h2>
               <p>
                 {search || hideOutOfStock
-                  ? "Try another name, category, or show unavailable drinks."
-                  : "The owner needs to add products, variants, recipes and ingredients."}
+                  ? "Try another search term or reset filters."
+                  : user?.role === "OWNER"
+                    ? "Add products, variants, recipes, and ingredients in Management."
+                    : "No active menu items are available right now."}
               </p>
             </section>
           ) : (
@@ -781,26 +780,32 @@ export default function Register({ user, token, expired }) {
                       const isOut = v.available_count < 1;
                       const isLow = v.available_count > 0 && (v.available_count <= 5 || v.has_low_ingredient);
                       const inOrderQty = qtyByVariant.get(Number(v.id)) || 0;
+                      const sizeClass = ["S", "M", "L"].includes(v.size)
+                        ? `size-${v.size.toLowerCase()}`
+                        : "";
                       return (
                         <button
                           key={v.id}
                           aria-label={"Add " + variantLabel(v)}
                           disabled={busy || !ready || isOut}
                           onClick={() => add(v)}
-                          className={`variant-card-btn${isOut ? " is-out" : isLow ? " is-low" : ""}${inOrderQty > 0 ? " in-cart" : ""}`}
+                          className={`variant-card-btn${sizeClass ? ` ${sizeClass}` : ""}${isOut ? " is-out" : isLow ? " is-low" : ""}${inOrderQty > 0 ? " in-cart" : ""}`}
                         >
                           <strong>
-                            {v.size} · {{ S: 12, M: 16, L: 22 }[v.size]} oz
-                            {v.temperature === "NA"
-                              ? ""
-                              : " · " +
-                                (v.temperature === "ICED" ? "Iced" : "Hot")}
+                            <span className={`size-tag${sizeClass ? ` ${sizeClass}` : ""}`}>
+                              {v.size} · {{ S: 12, M: 16, L: 22 }[v.size]} oz
+                            </span>
+                            {v.temperature !== "NA" && (
+                              <span className="variant-temp-label">
+                                {v.temperature === "ICED" ? "Iced" : "Hot"}
+                              </span>
+                            )}
                           </strong>
                           <span>{money(v.price)}</span>
                           <div className="variant-meta-row">
                             <small className={`variant-stock-badge ${isOut ? "badge-out" : isLow ? "badge-low" : "badge-ok"}`}>
                               {isOut
-                                ? (v.recipe_ready ? "Out of stock" : "Recipe needed")
+                                ? (v.recipe_ready ? "Out of stock" : user?.role === "OWNER" ? "Recipe needed" : "Unavailable")
                                 : isLow
                                   ? (v.has_low_ingredient && v.available_count > 5
                                       ? `Low ingredient (${v.available_count} left)`
@@ -888,11 +893,21 @@ export default function Register({ user, token, expired }) {
                 const maxAvail = currentVariant?.available_count ?? line.available_count;
                 const isOut = maxAvail !== undefined && maxAvail < 1;
                 const exceedsAvail = maxAvail !== undefined && line.qty > maxAvail;
+                const lineSizeClass = ["S", "M", "L"].includes(line.size)
+                  ? `size-${line.size.toLowerCase()}`
+                  : "";
                 return (
-                  <div className="basket-line" key={line.id}>
+                  <div className={`basket-line${lineSizeClass ? ` ${lineSizeClass}` : ""}`} key={line.id}>
                     <div className="basket-line-info">
                       <div className="basket-line-title">
-                        <strong>{variantLabel(line)}</strong>
+                        <div className="basket-line-heading">
+                          {lineSizeClass && (
+                            <span className={`size-tag ${lineSizeClass}`}>
+                              {line.size} · {{ S: 12, M: 16, L: 22 }[line.size]} oz
+                            </span>
+                          )}
+                          <strong>{variantLabel(line)}</strong>
+                        </div>
                         {isOut ? (
                           <span className="basket-alert-tag danger">Out of stock</span>
                         ) : exceedsAvail ? (
@@ -938,7 +953,7 @@ export default function Register({ user, token, expired }) {
               <strong>{money(cashString(total))}</strong>
             </div>
             <p className="subtle small basket-vat-note">
-              Includes 12% VAT. Pending orders do not reserve stock.
+              Includes 12% VAT.
             </p>
           </div>
           <div className="basket-payment-card">
@@ -975,7 +990,7 @@ export default function Register({ user, token, expired }) {
             )}
             <div className="basket-divider" aria-hidden="true" />
             <div className="quick-preset-row payment-method-row">
-              <span className="preset-caption">Payment method (1-click):</span>
+              <span className="preset-caption">Payment method</span>
               <div className="quick-chip-group">
                 {PAYMENT_METHODS.map((pm) => {
                   const isActive = paymentMethod === pm.code;
@@ -1003,7 +1018,7 @@ export default function Register({ user, token, expired }) {
             </div>
             {paymentMethod !== "CASH" && (
               <Field
-                label={`${paymentMethodLabel(paymentMethod)} reference # (optional · last 4–13 digits)`}
+                label={`${paymentMethodLabel(paymentMethod)} reference # (optional)`}
                 maxLength={80}
                 placeholder={`e.g. ${paymentMethod === "GCASH" ? "GCash" : paymentMethod === "MAYA" ? "Maya" : "QR / Terminal"} Ref #904218`}
                 value={paymentReference}
@@ -1115,10 +1130,11 @@ export default function Register({ user, token, expired }) {
                   </>
                 )}
               </p>
-              <p>
-                If the host is unavailable, this order stays pending until the
-                host accepts it.
-              </p>
+              {user.role === "OWNER" && (
+                <p className="subtle small">
+                  Orders queue locally if the server is temporarily unreachable.
+                </p>
+              )}
               <div className="button-row">
                 <button onClick={() => setReview(false)} disabled={busy}>
                   Back
@@ -1142,11 +1158,10 @@ export default function Register({ user, token, expired }) {
         />
       )}
       <section className="panel section-space no-print">
-        <h2>Your orders on this device</h2>
-        <p className="subtle small">
-          History for this account and browser. Confirmed receipts remain stored
-          on the host.
-        </p>
+        <h2>Recent orders</h2>
+        {user.role === "OWNER" && (
+          <p className="subtle small">Orders recorded from this terminal.</p>
+        )}
         {!history.length ? (
           <p className="subtle">No completed or reviewed orders yet.</p>
         ) : (
@@ -1161,49 +1176,52 @@ export default function Register({ user, token, expired }) {
                 </tr>
               </thead>
               <tbody>
-                {history.slice(0, historyLimit).map((o) => (
-                  <tr key={o.key}>
-                    <td>{o.key.slice(0, 8)}</td>
-                    <td>
-                      {o.state === "confirmed" ? (
-                        o.sale?.status === "voided" ? (
-                          <span className="pill pill-voided">Voided</span>
+                {history.slice(0, historyLimit).map((o) => {
+                  const code = orderCode(o.sale || o.key);
+                  return (
+                    <tr key={o.key}>
+                      <td className="order-code">#{code}</td>
+                      <td>
+                        {o.state === "confirmed" ? (
+                          o.sale?.status === "voided" ? (
+                            <span className="pill pill-voided">Voided</span>
+                          ) : (
+                            "Confirmed"
+                          )
+                        ) : o.error_code === "RESTORE_REVIEW" ? (
+                          "Restore review completed"
                         ) : (
-                          "Confirmed"
-                        )
-                      ) : o.error_code === "RESTORE_REVIEW" ? (
-                        "Restore review completed"
-                      ) : (
-                        "Reviewed; no sale"
-                      )}
-                    </td>
-                    <td>{money(o.sale?.total_gross ?? o.body?.cash_received)}</td>
-                    <td>
-                      {o.state === "confirmed" && o.sale ? (
-                        <div className="table-actions">
-                          <button
-                            type="button"
-                            className="compact-btn"
-                            onClick={() => setSale(o.sale)}
-                          >
-                            View receipt #{o.sale.id}
-                          </button>
-                          {o.sale?.status !== "voided" && (
+                          "Reviewed; no sale"
+                        )}
+                      </td>
+                      <td>{money(o.sale?.total_gross ?? o.body?.cash_received)}</td>
+                      <td>
+                        {o.state === "confirmed" && o.sale ? (
+                          <div className="table-actions">
                             <button
                               type="button"
-                              className="danger compact-btn"
-                              onClick={() => setVoidTarget(o.sale)}
+                              className="compact-btn"
+                              onClick={() => setSale(o.sale)}
                             >
-                              Void #{o.sale.id}
+                              View receipt #{code}
                             </button>
-                          )}
-                        </div>
-                      ) : (
-                        o.error
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                            {o.sale?.status !== "voided" && (
+                              <button
+                                type="button"
+                                className="danger compact-btn"
+                                onClick={() => setVoidTarget(o.sale)}
+                              >
+                                Void #{code}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          o.error
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

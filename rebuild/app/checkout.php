@@ -29,6 +29,10 @@ function sale_receipt(PDO $db, array $sale, bool $duplicate = false): array
             [$sale["voided_by"]],
         )->fetchColumn();
     }
+    $sale["order_code"] = sale_order_code(
+        $sale["transaction_key"] ?? null,
+        $sale["id"],
+    );
     $sale["duplicate"] = $duplicate;
     $sale["items"] = query(
         $db,
@@ -375,7 +379,7 @@ function checkout(
                     $uid,
                     "SALE",
                     -$take,
-                    "Sale #" . $saleId,
+                    "Sale #" . sale_order_code($request["key"], $saleId),
                     $at,
                 );
             }
@@ -635,6 +639,10 @@ function void_sale(
                     [decimal($take, 3), $m["ingredient_id"]],
                 );
                 $batches[(int) $c["batch_id"]] = true;
+                $orderCode = sale_order_code(
+                    $sale["transaction_key"] ?? null,
+                    $saleId,
+                );
                 record_movement(
                     $db,
                     (int) $m["ingredient_id"],
@@ -646,7 +654,7 @@ function void_sale(
                     $take,
                     substr(
                         "Void sale #" .
-                            $saleId .
+                            $orderCode .
                             " (stock restored): " .
                             $reason,
                         0,
@@ -659,6 +667,10 @@ function void_sale(
                 update_batch_totals($db, $batchId);
             }
         } else {
+            $orderCode = sale_order_code(
+                $sale["transaction_key"] ?? null,
+                $saleId,
+            );
             foreach ($movements as $m) {
                 record_movement(
                     $db,
@@ -671,7 +683,7 @@ function void_sale(
                     0,
                     substr(
                         "Void sale #" .
-                            $saleId .
+                            $orderCode .
                             " (stock wasted): " .
                             $reason,
                         0,

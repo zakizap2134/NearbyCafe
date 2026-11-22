@@ -10,6 +10,7 @@ import {
   VoidSaleModal,
   money,
   paymentMethodLabel,
+  orderCode,
 } from "../components/workflow";
 
 const today = () =>
@@ -139,7 +140,7 @@ function Dates({ range, setRange, onQuickRange }) {
   return (
     <>
       <div className="quick-preset-row">
-        <span className="preset-caption">Quick period (1-click load):</span>
+        <span className="preset-caption">Period:</span>
         <div className="quick-chip-group">
           {presets.map(([label, from, to]) => {
             const active = range.from === from && range.to === to;
@@ -372,59 +373,62 @@ export function Reports({ token, expired }) {
               "Details",
             ]}
           >
-            {data.sales.map((s) => (
-              <tr key={s.id}>
-                <td>#{s.id}</td>
-                <td>{s.sale_at}</td>
-                <td>{s.cashier}</td>
-                <td>
-                  <span className="pill">
-                    {paymentMethodLabel(s.payment_method)}
-                  </span>
-                  {s.payment_reference && (
-                    <small>Ref #{s.payment_reference}</small>
-                  )}
-                </td>
-                <td>
-                  {s.status === "voided" ? (
-                    <span className="pill pill-voided">VOIDED</span>
-                  ) : (
-                    "Completed"
-                  )}
-                </td>
-                <td>{money(s.total_gross)}</td>
-                <td>{money(s.total_net)}</td>
-                <td>{money(s.total_vat)}</td>
-                <td>
-                  <div className="button-row">
-                    <button
-                      disabled={action.busy}
-                      onClick={() =>
-                        action.run(async () =>
-                          setReceipt(
-                            await api("sales/receipt", {
-                              token,
-                              query: { id: s.id },
-                            }),
-                          ),
-                        )
-                      }
-                    >
-                      View sale #{s.id}
-                    </button>
-                    {s.status !== "voided" && (
-                      <button
-                        className="danger"
-                        disabled={action.busy}
-                        onClick={() => setVoidTarget(s)}
-                      >
-                        Void #{s.id}
-                      </button>
+            {data.sales.map((s) => {
+              const code = orderCode(s);
+              return (
+                <tr key={s.id}>
+                  <td className="order-code">#{code}</td>
+                  <td>{s.sale_at}</td>
+                  <td>{s.cashier}</td>
+                  <td>
+                    <span className="pill">
+                      {paymentMethodLabel(s.payment_method)}
+                    </span>
+                    {s.payment_reference && (
+                      <small>Ref #{s.payment_reference}</small>
                     )}
-                  </div>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td>
+                    {s.status === "voided" ? (
+                      <span className="pill pill-voided">VOIDED</span>
+                    ) : (
+                      "Completed"
+                    )}
+                  </td>
+                  <td>{money(s.total_gross)}</td>
+                  <td>{money(s.total_net)}</td>
+                  <td>{money(s.total_vat)}</td>
+                  <td>
+                    <div className="button-row">
+                      <button
+                        disabled={action.busy}
+                        onClick={() =>
+                          action.run(async () =>
+                            setReceipt(
+                              await api("sales/receipt", {
+                                token,
+                                query: { id: s.id },
+                              }),
+                            ),
+                          )
+                        }
+                      >
+                        View sale #{code}
+                      </button>
+                      {s.status !== "voided" && (
+                        <button
+                          className="danger"
+                          disabled={action.busy}
+                          onClick={() => setVoidTarget(s)}
+                        >
+                          Void #{code}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </Table>
           <Pager
             busy={action.busy}
@@ -495,7 +499,7 @@ export function History({ token, expired, stock = false }) {
             <>
               <div className="quick-preset-row">
                 <span className="preset-caption">
-                  Quick movement filter (1-click load):
+                  Filter:
                 </span>
                 <div className="quick-chip-group">
                   {[
@@ -534,7 +538,7 @@ export function History({ token, expired, stock = false }) {
             <>
               <div className="quick-preset-row">
                 <span className="preset-caption">
-                  Quick audit filter (1-click load):
+                  Filter:
                 </span>
                 <div className="quick-chip-group">
                   {[
@@ -983,8 +987,8 @@ export function BackupRestore({ token, expired }) {
     <section className="panel">
       <h2>Backup & restore</h2>
       <p>
-        Download an encrypted backup before changing hosts or restoring records.
-        Store its passphrase separately; it cannot be recovered from this file.
+        Download an encrypted backup before moving servers or restoring
+        records. Keep the passphrase separate; it cannot be recovered later.
       </p>
       {action.feedback}
       <fieldset disabled={action.busy}>
@@ -1120,8 +1124,7 @@ export function BackupRestore({ token, expired }) {
       </fieldset>
       {action.busy && (
         <p role="status">
-          Working on the host. Keep this page open. If confirmation is
-          interrupted, sign in again and check Audit history before retrying.
+          Restoring records. Keep this page open until finished.
         </p>
       )}
     </section>
@@ -1400,7 +1403,7 @@ export function StockOperations({
         >
           <div className="section-heading">
             <div>
-              <p className="eyebrow">PERISHABLE STOCK CHECK</p>
+              <p className="eyebrow">EXPIRING STOCK</p>
               <h2>
                 Expired & past use-by containers ({expiredContainers.length})
               </h2>
@@ -1415,9 +1418,8 @@ export function StockOperations({
             </button>
           </div>
           <p className="subtle">
-            These containers are automatically blocked from Register sales.
-            Click <strong>Select for waste</strong> to review one container, or{" "}
-            <strong>Write off all expired</strong> during shift checks.
+            These containers are blocked from sales. Review individually or
+            write off all below.
           </p>
           <ul className="expired-queue-list">
             {expiredContainers.map(({ c, b, status }) => (
@@ -1588,7 +1590,7 @@ export function StockOperations({
                   {form.kind === "adjust" && selected && (
                     <div className="quick-preset-row">
                       <span className="preset-caption">
-                        Quick count delta (1-click):
+                        Quick adjust:
                       </span>
                       <div className="quick-chip-group">
                         {[-50, -10, -5, -1, 1, 5, 10, 50].map((delta) => (
@@ -1633,7 +1635,7 @@ export function StockOperations({
               )}
               {form.kind === "waste" && (
                 <div className="waste-presets-block">
-                  <span className="preset-caption">Quick waste reason:</span>
+                  <span className="preset-caption">Waste reason:</span>
                   <div className="void-presets">
                     {WASTE_PRESETS.map((p) => {
                       const active = (form.reason ?? "")
@@ -1656,7 +1658,7 @@ export function StockOperations({
               {form.kind === "adjust" && (
                 <div className="waste-presets-block">
                   <span className="preset-caption">
-                    Quick adjustment reason (1-click):
+                    Adjustment reason:
                   </span>
                   <div className="void-presets">
                     {[
@@ -1680,7 +1682,7 @@ export function StockOperations({
               {form.kind === "batch" && (
                 <div className="waste-presets-block">
                   <span className="preset-caption">
-                    Quick batch correction reason (1-click):
+                    Correction reason:
                   </span>
                   <div className="void-presets">
                     {[

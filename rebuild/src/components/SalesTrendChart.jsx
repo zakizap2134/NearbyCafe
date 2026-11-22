@@ -335,13 +335,12 @@ export default function SalesTrendChart({ sales, token, onOpenReports }) {
       <div className="sales-trend-header">
         <div>
           <p className="eyebrow">
-            REVENUE TRAJECTORY · {rangeConfig.eyebrow}
+            SALES TREND · {rangeConfig.eyebrow}
             {loadingRange ? " · UPDATING…" : ""}
           </p>
           <h2>{rangeConfig.title}</h2>
           <p className="subtle">
-            Daily gross revenue and order volume from {firstDay?.monthDay || firstDay?.date} to{" "}
-            {lastDay?.monthDay || lastDay?.date} ({metrics.numDays} days). Select any bar to inspect day-over-day differences.
+            {firstDay?.monthDay || firstDay?.date} – {lastDay?.monthDay || lastDay?.date} ({metrics.numDays} days)
           </p>
         </div>
 
@@ -430,7 +429,7 @@ export default function SalesTrendChart({ sales, token, onOpenReports }) {
         <div className="trend-kpi-card">
           <span className="trend-kpi-label">{shortPeriodPrefix} Daily Average</span>
           <strong className="trend-kpi-value">{money(metrics.dailyAvg)}</strong>
-          <span className="trend-kpi-sub">Benchmark per operating day</span>
+          <span className="trend-kpi-sub">{metrics.numDays}-day daily average</span>
         </div>
 
         <div className="trend-kpi-card">
